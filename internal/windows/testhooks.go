@@ -401,6 +401,9 @@ func pumpInputMessages(stopMsg uint32) (stopped, gotQuit bool) {
 			procPostQuitMessage.Call(m.WParam) // for the loop running outside
 			return false, true
 		}
+		if debugOn && (m.Message >= 0x200 && m.Message <= 0x20E || m.Message >= 0xA0 && m.Message <= 0xAD || m.Message >= 0x245 && m.Message <= 0x24F) {
+			debugSeen = append(debugSeen, fmt.Sprintf("%#x@%#x(%#x,%#x)", m.Message, m.HWnd, m.WParam, m.LParam))
+		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 		if stopMsg != 0 && m.Message == stopMsg {
@@ -431,6 +434,9 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 		pumpInputMessages(0)
 		return true, ""
 	}
+	debugSeen = debugSeen[:0]
+	debugOn = true
+	defer func() { debugOn = false }()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		procMsgWaitForMultipleObjectsEx.Call(0, 0, 100, qsAllInput, mwmoInputAvailable)
 		if gotUp, gotQuit := pumpInputMessages(wmLButtonUp); gotUp {
@@ -439,8 +445,21 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 			return true, "the app quit"
 		}
 	}
-	return true, windowAt(pt)
+	fg, _, _ := procGetForegroundWindow.Call()
+	capt, _, _ := user32.NewProc("GetCapture").Call()
+	var cur point
+	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cur)))
+	var surf uintptr
+	if w.surface != nil {
+		surf = w.surface.hwnd
+	}
+	return true, fmt.Sprintf("%s; target %#x surface %#x at %v, cursor %v, foreground %#x, capture %#x, seen %v", windowAt(pt), w.hwnd, surf, pt, cur, fg, capt, debugSeen)
 }
+
+var (
+	debugSeen []string
+	debugOn   bool
+)
 
 // TestInputMove moves the system pointer to (x, y) DIPs in hwnd's content.
 func TestInputMove(hwnd uintptr, x, y float64) bool {
