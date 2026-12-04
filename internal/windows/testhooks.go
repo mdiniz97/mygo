@@ -428,14 +428,17 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	user32.NewProc("SetCursorPos").Call(uintptr(pt.X), uintptr(pt.Y))
 	mouse := user32.NewProc("mouse_event")
 	const leftDown, leftUp = 0x0002, 0x0004
+	debugSeen = debugSeen[:0]
+	fg0, _, _ := procGetForegroundWindow.Call()
+	before := fmt.Sprintf("before: foreground %#x, at point %s, z-order %s", fg0, windowAt(pt), windowsAt(pt))
+	debugOn = true
 	mouse.Call(leftDown, 0, 0, 0, 0)
 	mouse.Call(leftUp, 0, 0, 0, 0)
 	if w.surface == nil {
+		debugOn = false
 		pumpInputMessages(0)
 		return true, ""
 	}
-	debugSeen = debugSeen[:0]
-	debugOn = true
 	defer func() { debugOn = false }()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		procMsgWaitForMultipleObjectsEx.Call(0, 0, 100, qsAllInput, mwmoInputAvailable)
@@ -453,7 +456,41 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	if w.surface != nil {
 		surf = w.surface.hwnd
 	}
-	return true, fmt.Sprintf("%s; target %#x surface %#x at %v, cursor %v, foreground %#x, capture %#x, seen %v", windowAt(pt), w.hwnd, surf, pt, cur, fg, capt, debugSeen)
+	return true, fmt.Sprintf("%s; target %#x surface %#x at %v, cursor %v, foreground %#x, capture %#x, seen %v; %s; z-order now %s", windowAt(pt), w.hwnd, surf, pt, cur, fg, capt, debugSeen, before, windowsAt(pt))
+}
+
+// windowsAt lists the top-level windows whose rectangles hold pt, top first.
+var (
+	debugPt  point
+	debugOut []string
+	debugCB  = syscall.NewCallback(func(h, _ uintptr) uintptr {
+		pt := debugPt
+		var r rect
+		procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r)))
+		if pt.X < r.Left || pt.X >= r.Right || pt.Y < r.Top || pt.Y >= r.Bottom {
+			return 1
+		}
+		vis, _, _ := procIsWindowVisible.Call(h)
+		if vis == 0 {
+			return 1
+		}
+		en, _, _ := user32.NewProc("IsWindowEnabled").Call(h)
+		var cloaked uint32
+		procDwmGetWindowAttribute.Call(h, 14, uintptr(unsafe.Pointer(&cloaked)), 4)
+		ex, _, _ := procGetWindowLongPtrW.Call(h, uintptr(0xFFFFFFEC))
+		class := make([]uint16, 128)
+		user32.NewProc("GetClassNameW").Call(h, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+		var pid uint32
+		user32.NewProc("GetWindowThreadProcessId").Call(h, uintptr(unsafe.Pointer(&pid)))
+		debugOut = append(debugOut, fmt.Sprintf("{%#x %q pid %d enabled %d cloaked %d ex %#x rect %v}", h, syscall.UTF16ToString(class), pid, en, cloaked, ex, r))
+		return 1
+	})
+)
+
+func windowsAt(pt point) string {
+	debugPt, debugOut = pt, nil
+	user32.NewProc("EnumWindows").Call(debugCB, 0)
+	return strings.Join(debugOut, " ")
 }
 
 var (

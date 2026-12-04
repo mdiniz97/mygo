@@ -322,6 +322,12 @@ func registerWindowMessage(name string) uint32 {
 }
 
 func wndProc(hwnd, m, wp, lp uintptr) uintptr {
+	if debugOn {
+		switch m {
+		case 0x21, 0x20, 0x6, 0x1C, 0x86, 0x8, 0x7, 0x215, 0x1F, 0x2, 0x18, 0x46, 0xA, 0x210:
+			debugSeen = append(debugSeen, fmt.Sprintf("sent %#x@%#x(%#x,%#x)", m, hwnd, wp, lp))
+		}
+	}
 	b := theBackend
 	if b != nil && !b.exiting {
 		if hwnd == b.appHwnd {
