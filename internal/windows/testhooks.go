@@ -456,7 +456,63 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	if w.surface != nil {
 		surf = w.surface.hwnd
 	}
-	return true, fmt.Sprintf("%s; target %#x surface %#x at %v, cursor %v, foreground %#x, capture %#x, seen %v; %s; z-order now %s", windowAt(pt), w.hwnd, surf, pt, cur, fg, capt, debugSeen, before, windowsAt(pt))
+	return true, fmt.Sprintf("%s; target %#x surface %#x at %v, cursor %v, foreground %#x, capture %#x, seen %v; %s; z-order now %s; activated thread %s; foreground thread %s", windowAt(pt), w.hwnd, surf, pt, cur, fg, capt, debugSeen, before, windowsAt(pt), threadInfo(debugThread), threadInfo(0))
+}
+
+var debugThread uint32
+
+type guiThreadInfo struct {
+	Size                                                                     uint32
+	Flags                                                                    uint32
+	Active, Focus, Capture, MenuOwner, MoveSize, Caret                       uintptr
+	CaretRect                                                                rect
+}
+
+var (
+	debugThreadOut []string
+	debugThreadCB  = syscall.NewCallback(func(h, _ uintptr) uintptr {
+		var r rect
+		procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r)))
+		vis, _, _ := procIsWindowVisible.Call(h)
+		style, _, _ := procGetWindowLongPtrW.Call(h, uintptr(0xFFFFFFF0))
+		ex, _, _ := procGetWindowLongPtrW.Call(h, uintptr(0xFFFFFFEC))
+		class := make([]uint16, 128)
+		user32.NewProc("GetClassNameW").Call(h, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+		title := make([]uint16, 128)
+		procGetWindowTextW.Call(h, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
+		debugThreadOut = append(debugThreadOut, fmt.Sprintf("{%#x %q %q vis %d style %#x ex %#x rect %v}", h, syscall.UTF16ToString(class), syscall.UTF16ToString(title), vis, style, ex, r))
+		return 1
+	})
+)
+
+// threadInfo describes a GUI thread (0: the foreground one): its process,
+// GetGUIThreadInfo, and its top-level windows.
+func threadInfo(tid uint32) string {
+	var gi guiThreadInfo
+	gi.Size = uint32(unsafe.Sizeof(gi))
+	ok, _, _ := user32.NewProc("GetGUIThreadInfo").Call(uintptr(tid), uintptr(unsafe.Pointer(&gi)))
+	if tid == 0 && gi.Active != 0 {
+		t, _, _ := user32.NewProc("GetWindowThreadProcessId").Call(gi.Active, 0)
+		tid = uint32(t)
+	}
+	image := "?"
+	var pid uintptr
+	if th, _, _ := kernel32.NewProc("OpenThread").Call(0x800, 0, uintptr(tid)); th != 0 {
+		pid, _, _ = kernel32.NewProc("GetProcessIdOfThread").Call(th)
+		syscall.CloseHandle(syscall.Handle(th))
+		if ph, _, _ := kernel32.NewProc("OpenProcess").Call(0x1000, 0, pid); ph != 0 {
+			buf := make([]uint16, 512)
+			n := uint32(len(buf))
+			kernel32.NewProc("QueryFullProcessImageNameW").Call(ph, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)))
+			image = syscall.UTF16ToString(buf[:n])
+			syscall.CloseHandle(syscall.Handle(ph))
+		}
+	}
+	debugThreadOut = nil
+	if tid != 0 {
+		user32.NewProc("EnumThreadWindows").Call(uintptr(tid), debugThreadCB, 0)
+	}
+	return fmt.Sprintf("%#x pid %d %s gui(ok %d flags %#x active %#x focus %#x capture %#x menu %#x movesize %#x) windows %s", tid, pid, image, ok, gi.Flags, gi.Active, gi.Focus, gi.Capture, gi.MenuOwner, gi.MoveSize, strings.Join(debugThreadOut, " "))
 }
 
 // windowsAt lists the top-level windows whose rectangles hold pt, top first.
