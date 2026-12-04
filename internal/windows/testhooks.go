@@ -5,6 +5,7 @@ package windows
 import (
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"strings"
@@ -431,6 +432,7 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	debugSeen = debugSeen[:0]
 	fg0, _, _ := procGetForegroundWindow.Call()
 	before := fmt.Sprintf("before: foreground %#x, at point %s, z-order %s", fg0, windowAt(pt), windowsAt(pt))
+	timing := fmt.Sprintf("target: %v; foreground %#x: %v", debugTimesOf(w.hwnd), fg0, debugTimesOf(fg0))
 	debugOn = true
 	mouse.Call(leftDown, 0, 0, 0, 0)
 	mouse.Call(leftUp, 0, 0, 0, 0)
@@ -443,6 +445,7 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		procMsgWaitForMultipleObjectsEx.Call(0, 0, 100, qsAllInput, mwmoInputAvailable)
 		if gotUp, gotQuit := pumpInputMessages(wmLButtonUp); gotUp {
+			log.Printf("mygo debug: click reached: %s", timing)
 			return true, ""
 		} else if gotQuit {
 			return true, "the app quit"
@@ -456,10 +459,37 @@ func TestInputClick(hwnd uintptr, x, y float64) (ok bool, missed string) {
 	if w.surface != nil {
 		surf = w.surface.hwnd
 	}
+	log.Printf("mygo debug: click missed: %s", timing)
 	return true, fmt.Sprintf("%s; target %#x surface %#x at %v, cursor %v, foreground %#x, capture %#x, seen %v; %s; z-order now %s; activated thread %s; foreground thread %s", windowAt(pt), w.hwnd, surf, pt, cur, fg, capt, debugSeen, before, windowsAt(pt), threadInfo(debugThread), threadInfo(0))
 }
 
 var debugThread uint32
+
+type debugTimes struct {
+	uncloaked, focused, activated time.Time
+	focusCloaked                  bool
+}
+
+var debugTimesMap = map[uintptr]*debugTimes{}
+
+func debugTimesOf(h uintptr) *debugTimes {
+	t := debugTimesMap[h]
+	if t == nil {
+		t = &debugTimes{}
+		debugTimesMap[h] = t
+	}
+	return t
+}
+
+func (t *debugTimes) String() string {
+	ms := func(x time.Time) string {
+		if x.IsZero() {
+			return "never"
+		}
+		return fmt.Sprintf("%dms", time.Since(x).Milliseconds())
+	}
+	return fmt.Sprintf("uncloaked %s ago, focused %s ago (cloaked then %v), activated %s ago", ms(t.uncloaked), ms(t.focused), t.focusCloaked, ms(t.activated))
+}
 
 type guiThreadInfo struct {
 	Size                                                                     uint32

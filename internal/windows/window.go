@@ -743,6 +743,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 	case wmActivate:
 		const waClickActive = 2
 		w.active = loword(wp) != waInactive
+		if w.active {
+			debugTimesOf(w.hwnd).activated = time.Now()
+		}
 		if loword(wp) != waClickActive {
 			w.atePageUp = 0
 		}
@@ -1457,6 +1460,9 @@ func (w *window) Focus() {
 	if w.IsMinimized() {
 		procShowWindow.Call(w.hwnd, swRestore)
 	}
+	dt := debugTimesOf(w.hwnd)
+	dt.focused = time.Now()
+	dt.focusCloaked = w.surface != nil && w.surface.cloaked
 	procSetForegroundWindow.Call(w.hwnd)
 	w.focusWebView()
 }
